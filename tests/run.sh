@@ -71,7 +71,7 @@ docker compose --project-directory "$TEMP_DIR/app" --env-file "$TEMP_DIR/app/.en
 
 export WRAPPER_CONFIG_FILE="$TEMP_DIR/config"
 export PATH="$TEMP_DIR/bin:$PATH"
-"$ROOT/wrapper" status | grep -q 'OK: id'
+grep -q 'OK: id' <<<"$("$ROOT/wrapper" status)"
 "$ROOT/wrapper" test | grep -q 'playback manifest received'
 "$ROOT/wrapper" test 0 | grep -q 'Playback probe skipped'
 if MOCK_FAIL_STATUS=1 "$ROOT/wrapper" status >/dev/null 2>&1; then
@@ -86,6 +86,44 @@ if "$ROOT/wrapper" test abc >/dev/null 2>&1; then
   echo "test accepted a nonnumeric track ID" >&2
   exit 1
 fi
+
+# Subscription details: without tokens status only hints; with tokens it reads the
+# Apple responses from fixtures instead of the network.
+grep -q 'Subscription: unknown (no tokens' <<<"$("$ROOT/wrapper" status)"
+printf 'dev\n' > "$TEMP_DIR/app/data/DEV_TOKEN"
+printf 'music\n' > "$TEMP_DIR/app/data/MUSIC_TOKEN"
+export WRAPPER_SUBSCRIPTION_FIXTURES="$TEMP_DIR/fixtures"
+mkdir -p "$WRAPPER_SUBSCRIPTION_FIXTURES"
+printf '%s\n' '{"meta":{"subscription":{"active":true,"storefront":"es"}}}' \
+  > "$WRAPPER_SUBSCRIPTION_FIXTURES/account.json"
+printf '%s\n' '{"status":0,"subscriptions":[{"familyDisplayName":"Apple Music",
+  "closedPurchaseExpireDate":"Nov 16, 2026","closedPurchaseExpireDateLong":1794862386000,
+  "state":{"isAutoRenewEnabled":false,"isSubscriptionActive":false},
+  "expiresDateWithSubType":"Expired Nov 16, 2026"}]}' \
+  > "$WRAPPER_SUBSCRIPTION_FIXTURES/subscriptions.json"
+output="$("$ROOT/wrapper" status)"
+grep -q '^OK: id$' <<<"$output" || { echo "status lost the regions line" >&2; exit 1; }
+grep -q '^Subscription: active (storefront es)$' <<<"$output" ||
+  { echo "status did not show the subscription" >&2; exit 1; }
+grep -q '^Apple Music (this Apple ID): inactive, Expired Nov 16, 2026 (.*), auto-renew off$' \
+  <<<"$output" || { echo "status did not show the end date" >&2; exit 1; }
+grep -q '^Note: access comes from Family Sharing' <<<"$output" ||
+  { echo "status did not explain a shared subscription" >&2; exit 1; }
+printf '%s\n' '{"status":0,"subscriptions":[{"familyDisplayName":"Apple Music",
+  "state":{"isAutoRenewEnabled":true,"isSubscriptionActive":true},
+  "expiresDateWithSubType":"Renews Jan 16, 2099","renewalDateLong":4072204800000}]}' \
+  > "$WRAPPER_SUBSCRIPTION_FIXTURES/subscriptions.json"
+output="$("$ROOT/wrapper" status)"
+grep -q '^Apple Music (this Apple ID): active, Renews Jan 16, 2099 (in .* days), auto-renew on$' \
+  <<<"$output" || { echo "status did not show the renewal date" >&2; exit 1; }
+! grep -q '^Note:' <<<"$output" || { echo "own active subscription marked as shared" >&2; exit 1; }
+printf '%s\n' '{"status":-1}' > "$WRAPPER_SUBSCRIPTION_FIXTURES/subscriptions.json"
+rm "$WRAPPER_SUBSCRIPTION_FIXTURES/account.json"
+output="$("$ROOT/wrapper" status)" || { echo "subscription errors made status fail" >&2; exit 1; }
+grep -q '^Subscription: unknown' <<<"$output" && grep -q 'session has expired' <<<"$output" ||
+  { echo "status did not report subscription errors" >&2; exit 1; }
+unset WRAPPER_SUBSCRIPTION_FIXTURES
+rm "$TEMP_DIR/app/data/DEV_TOKEN" "$TEMP_DIR/app/data/MUSIC_TOKEN"
 
 export WRAPPER_TEST_MODE=1
 export WRAPPER_STATE_DIR="$TEMP_DIR/state"
@@ -146,4 +184,4 @@ grep -q "^iptables -w -I $rule$" "$MOCK_IPTABLES_LOG" || fail "watchdog did not 
 "$ROOT/wrapper" watchdog run >/dev/null
 [[ ! -s "$MOCK_IPTABLES_LOG" ]] || fail "watchdog touched iptables although FIREWALL is not iptables"
 
-echo "CLI, watchdog, firewall, failure cases, Compose and shell syntax: OK"
+echo "CLI, subscription status, watchdog, firewall, failure cases, Compose and shell syntax: OK"

@@ -5,7 +5,7 @@ set -Eeuo pipefail
 destination="$1"
 [[ ! -e "$destination" ]] || { echo "destination already exists: $destination" >&2; exit 1; }
 
-api="https://api.github.com/repos/WorldObservationLog/wrapper"
+upstream_repo="${WRAPPER_UPSTREAM_REPO:-SyngUp/wrapper}"
 artifact_name="wrapper-lite-linux-x86_64"
 curl_args=(--fail --silent --show-error --location --retry 3 --connect-timeout 15 --max-time 600 \
   --header 'Accept: application/vnd.github+json' \
@@ -14,6 +14,16 @@ temp_dir="$(mktemp -d)"
 trap 'rm -rf "$temp_dir"' EXIT
 
 echo "Finding the latest successful lite build on GitHub..."
+# The upstream repository has been renamed before (WorldObservationLog/wrapper ->
+# SyngUp/wrapper). The GitHub API follows renames, nightly.link does not, so use the
+# canonical name GitHub reports for every request.
+curl "${curl_args[@]}" "https://api.github.com/repos/$upstream_repo" -o "$temp_dir/repo.json"
+repo="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["full_name"])' \
+  "$temp_dir/repo.json")"
+[[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || {
+  echo "GitHub returned an invalid repository name" >&2; exit 1;
+}
+api="https://api.github.com/repos/$repo"
 curl "${curl_args[@]}" \
   "$api/actions/workflows/build-lite.yml/runs?branch=lite&status=success&per_page=1" \
   -o "$temp_dir/runs.json"
@@ -50,9 +60,9 @@ PY
 
 # GitHub requires authentication to download Actions artifacts. nightly.link
 # resolves this public GitHub artifact to GitHub's own time-limited download URL.
-echo "Downloading prebuilt lite artifact for ${commit:0:12}..."
+echo "Downloading prebuilt lite artifact for ${commit:0:12} from $repo..."
 curl "${curl_args[@]}" \
-  "https://nightly.link/WorldObservationLog/wrapper/actions/runs/$run_id/$artifact_name.zip" \
+  "https://nightly.link/$repo/actions/runs/$run_id/$artifact_name.zip" \
   -o "$temp_dir/upstream.zip"
 actual_digest="$(sha256sum "$temp_dir/upstream.zip" | awk '{print $1}')"
 [[ "sha256:$actual_digest" == "$expected_digest" ]] || {

@@ -56,6 +56,128 @@ except (ValueError, TypeError, AttributeError, KeyError) as error:
     sys.exit(1)
 '
 }
+
+# Prints the Apple Music subscription: whether Apple Music currently entitles the
+# account (amp-api, with the tokens lite saved), and this Apple ID's own subscriptions
+# with their end or renewal date (iTunes Store, with the session cookies the login left
+# in mpl_db). Informational only: it never makes `wrapper status` fail.
+show_subscription() {
+  local data_dir="$APP_DIR/data"
+  if [[ ! -r "$data_dir/MUSIC_TOKEN" || ! -r "$data_dir/DEV_TOKEN" ]]; then
+    if [[ -d "$data_dir" && ! -r "$data_dir" ]]; then
+      echo "Subscription: run 'sudo wrapper status' to see it"
+    else
+      echo "Subscription: unknown (no tokens in $data_dir; run 'sudo wrapper login')"
+    fi
+    return 0
+  fi
+  python3 - "$data_dir" <<'PY' || echo "Subscription: check failed"
+import json, os, shutil, sqlite3, sys, tempfile, time, urllib.request
+
+data_dir = sys.argv[1]
+fixtures = os.environ.get("WRAPPER_SUBSCRIPTION_FIXTURES")  # used by tests/run.sh
+
+def read(name):
+    with open(os.path.join(data_dir, name), encoding="utf-8") as handle:
+        return handle.read().strip()
+
+def fetch(url, headers, fixture):
+    if fixtures:
+        with open(os.path.join(fixtures, fixture), encoding="utf-8") as handle:
+            return json.load(handle)
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=15) as response:
+        return json.load(response)
+
+def relative(milliseconds):
+    days = round((milliseconds / 1000 - time.time()) / 86400)
+    if days == 0:
+        return " (today)"
+    unit = "day" if abs(days) == 1 else "days"
+    return f" (in {days} {unit})" if days > 0 else f" ({-days} {unit} ago)"
+
+def store_session():
+    """dsid of the active account and its iTunes Store cookies, read from copies of the
+    databases so the running container is never touched."""
+    db_dir = os.path.join(data_dir, "mpl_db")
+    with tempfile.TemporaryDirectory() as temp:
+        for name in os.listdir(db_dir):
+            if name.startswith(("accounts.sqlitedb", "cookies.sqlitedb")):
+                shutil.copy(os.path.join(db_dir, name), temp)
+        accounts = sqlite3.connect(os.path.join(temp, "accounts.sqlitedb"))
+        row = accounts.execute("select dsid from account order by active desc").fetchone()
+        accounts.close()
+        if not row:
+            raise ValueError("no logged-in account in mpl_db")
+        dsid = str(row[0])
+        cookies = sqlite3.connect(os.path.join(temp, "cookies.sqlitedb"))
+        jar = {}
+        for name, value, domain in cookies.execute(
+                "select name, value, domain from cookies order by expire_time"):
+            if domain not in (".apple.com", ".itunes.apple.com"):
+                continue
+            if name.startswith("mz_at") and not name.endswith("-" + dsid):
+                continue  # auth cookies of another Apple ID that once logged in here
+            jar[name] = value
+        cookies.close()
+    jar["X-Dsid"] = dsid
+    return dsid, "; ".join(f"{name}={value}" for name, value in jar.items())
+
+errors = (OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error)
+
+entitled = None
+try:
+    account = fetch("https://amp-api.music.apple.com/v1/me/account?meta=subscription",
+                    {"Authorization": "Bearer " + read("DEV_TOKEN"),
+                     "Media-User-Token": read("MUSIC_TOKEN"),
+                     "Origin": "https://music.apple.com"}, "account.json")
+    subscription = account.get("meta", {}).get("subscription", {})
+    entitled = bool(subscription.get("active"))
+    storefront = subscription.get("storefront")
+    print("Subscription: " + ("active" if entitled else "NOT active")
+          + (f" (storefront {storefront})" if storefront else ""))
+except errors as error:
+    print(f"Subscription: unknown ({error})")
+
+try:
+    dsid, cookie = ("0", "") if fixtures else store_session()
+    result = fetch("https://buy.itunes.apple.com/commerce/account/subscriptions?version=2",
+                   {"Cookie": cookie, "X-Dsid": dsid, "Accept": "application/json",
+                    "User-Agent": "Music/5.0.2 Android/10 model/Pixel8 build/7663314 (dt:66)"},
+                   "subscriptions.json")
+    if result.get("status") != 0:
+        raise ValueError("the iTunes Store session has expired; 'sudo wrapper login' renews it")
+    own_active = False
+    purchases = result.get("subscriptions") or []
+    if not purchases:
+        print("This Apple ID: no subscriptions of its own")
+    for purchase in purchases:
+        state = purchase.get("state") or {}
+        active = bool(state.get("isSubscriptionActive"))
+        own_active = own_active or active
+        parts = ["active" if active else "inactive"]
+        when = purchase.get("expiresDateWithSubType") or next(
+            (value for key, value in purchase.items()
+             if key.endswith("Date") and isinstance(value, str)), "")
+        stamp = next((value for key, value in purchase.items()
+                      if key.endswith("DateLong") and isinstance(value, (int, float))), None)
+        if when:
+            parts.append(when + (relative(stamp) if stamp else ""))
+        if state.get("isSubscriptionInFreeTrialPeriod"):
+            parts.append("free trial")
+        parts.append("auto-renew " + ("on" if state.get("isAutoRenewEnabled") else "off"))
+        name = purchase.get("familyDisplayName") or "Subscription"
+        print(f"{name} (this Apple ID): " + ", ".join(parts))
+    if entitled and not own_active:
+        print("Note: access comes from Family Sharing or a bundle such as Apple One; "
+              "its end date is shown only on the Apple ID that pays for it")
+except errors as error:
+    print(f"This Apple ID: subscriptions unknown ({error})")
+PY
+}
+status_command() {
+  check_status || return 1
+  show_subscription
+}
 wait_ready() {
   local attempts="${1:-60}" attempt
   for ((attempt=1; attempt<=attempts; attempt++)); do
@@ -304,7 +426,8 @@ usage() {
   cat <<'EOF'
 Usage: wrapper <command>
 
-  wrapper status                  Check the container's authenticated regions
+  wrapper status                  Check the container's authenticated regions and,
+                                  with sudo, the Apple Music subscription and its end date
   wrapper logs [--follow]         Show the last 100 container log lines
   wrapper login [--save] [USER [PASSWORD]]
                                   Log in; prompts for missing values and 2FA.
@@ -322,7 +445,7 @@ EOF
 command="${1:-}"
 if [[ $# -gt 0 ]]; then shift; fi
 case "$command" in
-  status) [[ $# -eq 0 ]] || die "usage: wrapper status"; check_status ;;
+  status) [[ $# -eq 0 ]] || die "usage: wrapper status"; status_command ;;
   logs)
     require_root
     case "${1:-}" in
