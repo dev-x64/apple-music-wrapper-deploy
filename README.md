@@ -1,6 +1,6 @@
 # Apple Music Wrapper Deploy
 
-One-command installer and management CLI for [Apple Music wrapper-lite](https://github.com/WorldObservationLog/wrapper/tree/lite) in Docker, with a watchdog that keeps it running and logged in.
+One-command installer and management CLI for [Apple Music wrapper-lite](https://github.com/SyngUp/wrapper/tree/lite) in Docker, with a watchdog that keeps it running and logged in.
 
 **Supported:** Ubuntu 22.04 / 24.04 and Debian 12 / 13, x86_64 — a fresh server or one that already runs other services.
 
@@ -22,7 +22,7 @@ If Git is not installed yet:
 sudo apt-get update && sudo apt-get install -y git
 ```
 
-The installer sets up Docker Engine and Compose from Docker's official repository ([Ubuntu](https://docs.docker.com/engine/install/ubuntu/), [Debian](https://docs.docker.com/engine/install/debian/)) if they are missing; an existing Docker installation is reused. GitHub Actions builds the `wrapper-lite-linux-x86_64` package from the `lite` branch. GitHub requires authentication to download Actions artifacts directly, so the installer retrieves the artifact through [nightly.link](https://nightly.link/) using a link to a specific workflow run. It verifies the downloaded file's SHA-256 against the digest provided by the GitHub API. The server does not need to build the Android NDK.
+The installer sets up Docker Engine and Compose from Docker's official repository ([Ubuntu](https://docs.docker.com/engine/install/ubuntu/), [Debian](https://docs.docker.com/engine/install/debian/)) if they are missing; an existing Docker installation is reused. GitHub Actions builds the `wrapper-lite-linux-x86_64` package from the `lite` branch. GitHub requires authentication to download Actions artifacts directly, so the installer retrieves the artifact through [nightly.link](https://nightly.link/) using a link to a specific workflow run. It verifies the downloaded file's SHA-256 against the digest provided by the GitHub API. The upstream repository was renamed from `WorldObservationLog/wrapper` to `SyngUp/wrapper`; the script asks GitHub for the repository's current name first, so a future rename does not break downloads (`WRAPPER_UPSTREAM_REPO` overrides the starting name). The server does not need to build the Android NDK.
 
 The password is hidden while you type it. If Apple requests a two-factor authentication code, enter it in the interactive terminal. After installation, the `wrapper` command is available from any directory.
 
@@ -30,6 +30,7 @@ The password is hidden while you type it. If Apple requests a two-factor authent
 
 ```bash
 wrapper status                 # Check /status and available storefront regions
+sudo wrapper status            # ...and the Apple Music subscription with its end date
 sudo wrapper logs              # Show the last 100 log lines
 sudo wrapper logs --follow     # Follow the logs
 sudo wrapper login             # Prompt for Apple ID and a hidden password
@@ -48,6 +49,22 @@ sudo wrapper watchdog disable  # Turn the periodic check off (enable turns it ba
 ```
 
 With `wrapper login USER PASS`, the password remains in your shell history and is briefly visible in the process list. Use `sudo wrapper login` or `sudo wrapper login USER` to avoid this. By default the password is not stored anywhere: only the login state created by the upstream wrapper is kept. It is saved only if you ask for it with `--save` (see below).
+
+## Subscription status
+
+Run as root, `wrapper status` also shows the account's subscription:
+
+```text
+OK: es
+Subscription: active (storefront es)
+Apple Music (this Apple ID): active, Renews Jan 16, 2027 (in 37 days), auto-renew on
+```
+
+- `Subscription` is whether Apple Music currently lets this account play music, from the Apple Music API with the tokens the wrapper saved.
+- The next lines list this Apple ID's own subscriptions from the iTunes Store, with the renewal or end date Apple reports, the days left, and auto-renew. They use the store session that `wrapper login` left in `data/mpl_db`; if it has expired, the line says so and `sudo wrapper login` renews it.
+- If the account can play music but has no active subscription of its own, the access comes from Family Sharing or a bundle such as Apple One. Apple shows the end date of that subscription only to the Apple ID that pays for it, so the status adds a note instead of a date.
+
+Without `sudo` the account data is not readable, so only the regions are shown. The subscription lines are informational: they never make `wrapper status` fail.
 
 ## Watchdog and automatic re-login
 
@@ -119,7 +136,7 @@ sudo wrapper logs
 sudo docker ps --filter name=wrapper
 ```
 
-If `/status` works but `/m3u8` does not, check the subscription, account region, and track ID. If login failed, run `sudo wrapper login` again. The wrapper code and binaries belong to the [upstream project](https://github.com/WorldObservationLog/wrapper/tree/lite); this repository contains only installation and management scripts.
+If `/status` works but `/m3u8` does not, check the subscription, account region, and track ID. If login failed, run `sudo wrapper login` again. The wrapper code and binaries belong to the [upstream project](https://github.com/SyngUp/wrapper/tree/lite); this repository contains only installation and management scripts.
 
 ## Replacing an existing wrapper
 
@@ -144,4 +161,4 @@ bash tests/run.sh   # needs Docker for `compose config`; uses mocks for curl and
 
 ## License
 
-The scripts in this repository are MIT-licensed. The upstream wrapper is also [MIT-licensed](https://github.com/WorldObservationLog/wrapper/blob/lite/LICENSE). This repository contains no Apple ID, password, or login data.
+The scripts in this repository are MIT-licensed. The upstream wrapper is also [MIT-licensed](https://github.com/SyngUp/wrapper/blob/lite/LICENSE). This repository contains no Apple ID, password, or login data.
